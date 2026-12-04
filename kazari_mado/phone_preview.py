@@ -49,6 +49,8 @@ class PhonePreviewDialog(QDialog):
         fg = QColor("#f1f1f1") if dark else QColor("#0f0f0f")
         sub = QColor("#aaaaaa") if dark else QColor("#606060")
         title = self.title_edit.text()
+        if self.thumb.height() > self.thumb.width():
+            return self._draw_shorts(bg, fg, sub, title)
         W = 840
         pm = QPixmap(W, 820)
         pm.fill(bg)
@@ -121,5 +123,73 @@ class PhonePreviewDialog(QDialog):
                 p.fillRect(QRectF(198, y + 8, 300, 12), QColor("#333") if dark else QColor("#e5e5e5"))
                 p.fillRect(QRectF(198, y + 28, 200, 12), QColor("#333") if dark else QColor("#e5e5e5"))
             y += 108
+        p.end()
+        self.canvas.setPixmap(pm)
+
+    # ---------- ショート（縦長）の見え方 ----------
+    def _draw_shorts(self, bg, fg, sub, title):
+        W = 840
+        pm = QPixmap(W, 820)
+        pm.fill(bg)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setRenderHint(QPainter.Antialiasing)
+        f = QFont("Noto Sans CJK JP")
+
+        def label(x, y, text):
+            p.setPen(sub)
+            f.setPixelSize(13)
+            f.setBold(False)
+            p.setFont(f)
+            p.drawText(x, y, text)
+
+        def card(r: QRectF, mine: bool, with_title=True):
+            path = QPainterPath()
+            path.addRoundedRect(r, 10, 10)
+            p.save()
+            p.setClipPath(path)
+            if mine:
+                p.drawImage(r, self.thumb)
+            else:
+                p.fillRect(r, QColor("#3a3a3a") if self.dark.isChecked() else QColor("#d8d8d8"))
+                p.setPen(sub)
+                f.setPixelSize(12)
+                p.setFont(f)
+                p.drawText(r, Qt.AlignCenter, "ほかの\nショート")
+            if with_title:
+                # 下にタイトルが重なる（黒いグラデーションの上に白文字）
+                from PySide6.QtGui import QLinearGradient
+                g = QLinearGradient(0, r.bottom() - r.height() * 0.35, 0, r.bottom())
+                g.setColorAt(0, QColor(0, 0, 0, 0))
+                g.setColorAt(1, QColor(0, 0, 0, 200))
+                p.fillRect(QRectF(r.left(), r.bottom() - r.height() * 0.35, r.width(), r.height() * 0.35), g)
+                p.setPen(Qt.white)
+                f.setPixelSize(12)
+                f.setBold(True)
+                p.setFont(f)
+                t = title if mine else "ほかの動画のタイトル"
+                p.drawText(QRectF(r.left() + 8, r.bottom() - 52, r.width() - 16, 34), Qt.TextWordWrap, t)
+                f.setBold(False)
+                f.setPixelSize(11)
+                p.setFont(f)
+                p.drawText(QRectF(r.left() + 8, r.bottom() - 18, r.width() - 16, 14), Qt.AlignLeft, "1万 回視聴")
+            p.restore()
+
+        # 1. ホームのショート棚（3つ並ぶ）
+        label(20, 24, "ホームのショート棚（タイトルが下に重なります）")
+        for i in range(3):
+            card(QRectF(20 + i * 196, 34, 186, 331), mine=(i == 1))
+        # 2. 検索結果
+        label(20, 400, "検索結果・チャンネルページ")
+        card(QRectF(20, 410, 140, 249), mine=True, with_title=False)
+        p.setPen(fg)
+        f.setPixelSize(14)
+        f.setBold(True)
+        p.setFont(f)
+        p.drawText(QRectF(172, 410, 400, 44), Qt.TextWordWrap, title)
+        label(172, 474, f"{self.channel}・ショート")
+        # 3. 小さく並んだとき
+        label(620, 400, "いちばん小さいとき")
+        card(QRectF(620, 410, 90, 160), mine=True, with_title=False)
         p.end()
         self.canvas.setPixmap(pm)

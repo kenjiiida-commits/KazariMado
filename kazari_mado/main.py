@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QGraphicsLineItem, QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsSimpleTextItem, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox,
     QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu,
     QMessageBox, QPlainTextEdit, QPushButton, QSlider, QSpinBox, QStackedWidget, QToolBar,
-    QToolButton, QVBoxLayout, QWidget, QDialog, QScrollArea, QTreeWidget, QTreeWidgetItem,
+    QToolButton, QVBoxLayout, QWidget, QComboBox, QDialog, QScrollArea, QTreeWidget, QTreeWidgetItem,
     QHeaderView,
 )
 
@@ -100,7 +100,7 @@ class CanvasView(QGraphicsView):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.fitInView(QRectF(-10, -10, CANVAS_W + 20, CANVAS_H + 20), Qt.KeepAspectRatio)
+        self.fitInView(QRectF(-10, -10, self.win.cw + 20, self.win.ch + 20), Qt.KeepAspectRatio)
 
     def mousePressEvent(self, e):
         self.win.begin_drag()
@@ -213,46 +213,46 @@ class MainWindow(QMainWindow):
             d.mkdir(parents=True, exist_ok=True)
 
         # キャンバス
-        self.scene = QGraphicsScene(0, 0, CANVAS_W, CANVAS_H)
+        self.cw, self.ch = CANVAS_W, CANVAS_H     # サムネの大きさ（横長 1280×720 / ショート 1080×1920）
+        self.scene = QGraphicsScene(0, 0, self.cw, self.ch)
         self._live: list[KazariItem] = []   # 置いた部品（Python側でも持っておく。消えないように）
         self.bg_color = QColor("#2b6cb0")
         self.bg_path = ""
         self.bg_dim = 0
-        self.bg_rect = QGraphicsRectItem(0, 0, CANVAS_W, CANVAS_H)
+        self.bg_rect = QGraphicsRectItem(0, 0, self.cw, self.ch)
         self.bg_rect.setZValue(-3000)
         self.bg_rect.setPen(Qt.NoPen)
         self.bg_pix = QGraphicsPixmapItem()
         self.bg_pix.setZValue(-2999)
         self.bg_pix.setTransformationMode(Qt.SmoothTransformation)
-        self.dim_rect = QGraphicsRectItem(0, 0, CANVAS_W, CANVAS_H)
+        self.dim_rect = QGraphicsRectItem(0, 0, self.cw, self.ch)
         self.dim_rect.setZValue(-2998)
         self.dim_rect.setPen(Qt.NoPen)
         for it in (self.bg_rect, self.bg_pix, self.dim_rect):
             self.scene.addItem(it)
         guide_pen = QPen(QColor(255, 0, 200), 1, Qt.DashLine)
         guide_pen.setCosmetic(True)
-        self.guide_v = QGraphicsLineItem(0, 0, 0, CANVAS_H)
-        self.guide_h = QGraphicsLineItem(0, 0, CANVAS_W, 0)
+        self.guide_v = QGraphicsLineItem(0, 0, 0, self.ch)
+        self.guide_h = QGraphicsLineItem(0, 0, self.cw, 0)
         for g in (self.guide_v, self.guide_h):
             g.setPen(guide_pen)
             g.setZValue(100000)
             g.setVisible(False)
             self.scene.addItem(g)
         self.scene.snapper = None
-        # YouTubeの再生時間（右下）で隠れる場所の目印
-        self.badge = QGraphicsRectItem(CANVAS_W - 196, CANVAS_H - 104, 180, 88)
+        # YouTubeで隠れる場所の目印（横長: 右下の再生時間 / ショート: 下のタイトル）
+        self.badge = QGraphicsRectItem(0, 0, 180, 88)
         self.badge.setBrush(QColor(0, 0, 0, 170))
         self.badge.setPen(QPen(QColor(255, 255, 255, 120), 2, Qt.DashLine))
         self.badge.setZValue(99999)
-        bt = QGraphicsSimpleTextItem("12:34", self.badge)
+        self._badge_text = QGraphicsSimpleTextItem("12:34", self.badge)
         bf = QFont("Noto Sans CJK JP")
         bf.setPixelSize(44)
         bf.setBold(True)
-        bt.setFont(bf)
-        bt.setBrush(Qt.white)
-        bt.setPos(CANVAS_W - 196 + (180 - bt.boundingRect().width()) / 2, CANVAS_H - 104 + (88 - bt.boundingRect().height()) / 2)
-        self.badge.setToolTip("YouTubeでは、ここに動画の長さが重なります。大事な文字は置かないように。")
+        self._badge_text.setFont(bf)
+        self._badge_text.setBrush(Qt.white)
         self.scene.addItem(self.badge)
+        self._place_cover_marks()
         self.view = CanvasView(self.scene, self)
         self.setCentralWidget(self.view)
         self.scene.selectionChanged.connect(self.load_props)
@@ -290,6 +290,14 @@ class MainWindow(QMainWindow):
             tb.addAction(a)
             return a
 
+        self.format_box = QComboBox()
+        self.format_box.addItem("横長（普通の動画）1280×720", (1280, 720))
+        self.format_box.addItem("ショート（縦長）1080×1920", (1080, 1920))
+        self.format_box.setToolTip("サムネの形を選びます。切り替えると、置いた部品も新しい形に合わせて並べ直します")
+        self.format_box.currentIndexChanged.connect(self._format_chosen)
+        tb.addWidget(QLabel(" 形: "))
+        tb.addWidget(self.format_box)
+        tb.addSeparator()
         act("新規", self.new_canvas)
         act("テンプレートから", self.open_template)
         act("テンプレート保存", self.save_template, "今のサムネを型として保存（Ctrl+S）")
@@ -297,6 +305,7 @@ class MainWindow(QMainWindow):
         act("文字", self.add_text)
         act("キャラ画像", self.pick_image)
         act("キャラ切り出し", self.open_cutout, "キャラが並んだ画像から1体ずつ切り出して背景を透明に")
+        act("動画から場面", self.background_from_video, "動画を再生しながら、背景にする場面を選びます")
         eff = QToolButton()
         eff.setText("効果パーツ ▾")
         eff.setPopupMode(QToolButton.InstantPopup)
@@ -352,7 +361,7 @@ class MainWindow(QMainWindow):
         self.dim = slider(0, 80, 0)
         self.dim.valueChanged.connect(self._bg_dim_changed)
         f.addRow("背景を暗く", self.dim)
-        self.badge_c = QCheckBox("右下に再生時間の位置を表示")
+        self.badge_c = QCheckBox("YouTubeで隠れる場所を表示")
         self.badge_c.setChecked(True)
         self.badge_c.toggled.connect(lambda on: self.badge.setVisible(on))
         f.addRow("", self.badge_c)
@@ -479,7 +488,7 @@ class MainWindow(QMainWindow):
         self.e_color = ColorButton("#000000", lambda _: self._effect_changed())
         self.e_w = slider(20, 2600, 300)
         self.e_w.valueChanged.connect(self._effect_changed)
-        self.e_h = slider(20, 1500, 200)
+        self.e_h = slider(20, 2600, 200)
         self.e_h.valueChanged.connect(self._effect_changed)
         self.e_amount = slider(1, 300, 90)
         self.e_amount.valueChanged.connect(self._effect_changed)
@@ -819,6 +828,59 @@ class MainWindow(QMainWindow):
             it.update()
             self.mark_changed()
 
+    # ---------------- サムネの形（横長 / ショート） ----------------
+    def is_shorts(self):
+        return self.ch > self.cw
+
+    def _place_cover_marks(self):
+        t = self._badge_text
+        if self.is_shorts():
+            # ショート棚では、下の方にタイトルが重なる
+            h = int(self.ch * 0.2)
+            self.badge.setRect(0, self.ch - h, self.cw, h)
+            self.badge.setBrush(QColor(0, 0, 0, 120))
+            t.setText("ここにタイトルが重なります\n（ショート棚）")
+            self.badge.setToolTip("ホームのショート棚では、下の方に動画のタイトルが重なります。大事な文字は上の方に。")
+        else:
+            self.badge.setRect(self.cw - 196, self.ch - 104, 180, 88)
+            self.badge.setBrush(QColor(0, 0, 0, 170))
+            t.setText("12:34")
+            self.badge.setToolTip("YouTubeでは、ここに動画の長さが重なります。大事な文字は置かないように。")
+        r = self.badge.rect()
+        br = t.boundingRect()
+        t.setPos(r.x() + (r.width() - br.width()) / 2, r.y() + (r.height() - br.height()) / 2)
+
+    def _format_chosen(self, idx):
+        w, h = self.format_box.itemData(idx)
+        if (w, h) != (self.cw, self.ch):
+            self.set_canvas_size(w, h, rearrange=True)
+            self.mark_changed()
+
+    def set_canvas_size(self, w, h, rearrange=False):
+        ow, oh = self.cw, self.ch
+        self.cw, self.ch = w, h
+        self.scene.setSceneRect(0, 0, w, h)
+        self.bg_rect.setRect(0, 0, w, h)
+        self.dim_rect.setRect(0, 0, w, h)
+        self.guide_v.setLine(0, 0, 0, h)
+        self.guide_h.setLine(0, 0, w, 0)
+        if rearrange:
+            fit = min(w / ow, h / oh)   # はみ出さないように少し小さく
+            for it in self._live:
+                if isinstance(it, EffectItem) and it.effect == "shuchusen":
+                    it.set_size(w, h)
+                    it.setPos(w / 2, h / 2)
+                    continue
+                it.setPos(it.x() * w / ow, it.y() * h / oh)
+                it.setScale(it.scale() * max(fit, min(1.0, w / ow)))
+        self._place_cover_marks()
+        self.apply_background()
+        self.format_box.blockSignals(True)
+        self.format_box.setCurrentIndex(1 if h > w else 0)
+        self.format_box.blockSignals(False)
+        self.view.fitInView(QRectF(-10, -10, w + 20, h + 20), Qt.KeepAspectRatio)
+        self.statusBar().showMessage(f"サムネの形: {'ショート（縦長）' if h > w else '横長'} {w}×{h}", 5000)
+
     # ---------------- 位置合わせ ----------------
     SNAP = 10
 
@@ -839,8 +901,8 @@ class MainWindow(QMainWindow):
         d = value - item.pos()
         r = item.sceneBoundingRect().translated(d)
         others = [o for o in self._live if o is not item and o.isVisible()]
-        tx = [0, 40, CANVAS_W / 2, CANVAS_W - 40, CANVAS_W] + [o.sceneBoundingRect().center().x() for o in others]
-        ty = [0, 40, CANVAS_H / 2, CANVAS_H - 40, CANVAS_H] + [o.sceneBoundingRect().center().y() for o in others]
+        tx = [0, 40, self.cw / 2, self.cw - 40, self.cw] + [o.sceneBoundingRect().center().x() for o in others]
+        ty = [0, 40, self.ch / 2, self.ch - 40, self.ch] + [o.sceneBoundingRect().center().y() for o in others]
 
         def best(cands, targets):
             res = None
@@ -855,10 +917,10 @@ class MainWindow(QMainWindow):
         by = best((r.top(), r.center().y(), r.bottom()), ty)
         if bx:
             value.setX(value.x() + bx[0])
-            self.guide_v.setLine(bx[1], 0, bx[1], CANVAS_H)
+            self.guide_v.setLine(bx[1], 0, bx[1], self.ch)
         if by:
             value.setY(value.y() + by[0])
-            self.guide_h.setLine(0, by[1], CANVAS_W, by[1])
+            self.guide_h.setLine(0, by[1], self.cw, by[1])
         self.guide_v.setVisible(bool(bx))
         self.guide_h.setVisible(bool(by))
         return value
@@ -888,7 +950,7 @@ class MainWindow(QMainWindow):
 
     def add_text(self):
         it = TextItem("ここに文字")
-        it.setPos(CANVAS_W / 2, CANVAS_H * 0.2)
+        it.setPos(self.cw / 2, self.ch * 0.2)
         self._place(it)
         self.t_text.setFocus()
         self.t_text.selectAll()
@@ -906,16 +968,17 @@ class MainWindow(QMainWindow):
             return
         it = ImageItem(import_asset(img))
         h = it.boundingRect().height()
-        if h > CANVAS_H * 0.85:
-            it.setScale(CANVAS_H * 0.85 / h)
-        it.setPos(*(pos or (CANVAS_W * 0.75, CANVAS_H * 0.55)))
+        if h > self.ch * 0.85:
+            it.setScale(self.ch * 0.85 / h)
+        it.setPos(*(pos or ((self.cw * 0.5, self.ch * 0.6) if self.is_shorts() else (self.cw * 0.75, self.ch * 0.55))))
         self._place(it)
         return it
 
     def add_effect(self, key):
         it = EffectItem(key)
-        it.setPos(CANVAS_W / 2, CANVAS_H / 2)
+        it.setPos(self.cw / 2, self.ch / 2)
         if key == "shuchusen":
+            it.set_size(self.cw, self.ch)
             it.setZValue(0.5)  # 集中線はキャラや文字の後ろ
             self._add_to_scene(it)
             self.scene.clearSelection()
@@ -956,7 +1019,7 @@ class MainWindow(QMainWindow):
     def center_selected(self):
         it = self.current()
         if it:
-            it.setPos(CANVAS_W / 2, CANVAS_H / 2)
+            it.setPos(self.cw / 2, self.ch / 2)
             self.mark_changed()
 
     # ---------------- 背景 ----------------
@@ -965,11 +1028,11 @@ class MainWindow(QMainWindow):
         if self.bg_path and Path(self.bg_path).exists():
             pm = QPixmap(self.bg_path)
             # 1280×720 をすき間なく覆う（はみ出しは中央で切る）
-            s = max(CANVAS_W / pm.width(), CANVAS_H / pm.height())
+            s = max(self.cw / pm.width(), self.ch / pm.height())
             pm = pm.scaled(int(pm.width() * s + 0.5), int(pm.height() * s + 0.5),
                            Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
             self.bg_pix.setPixmap(pm)
-            self.bg_pix.setPos((CANVAS_W - pm.width()) / 2, (CANVAS_H - pm.height()) / 2)
+            self.bg_pix.setPos((self.cw - pm.width()) / 2, (self.ch - pm.height()) / 2)
             self.bg_pix.setVisible(True)
         else:
             self.bg_pix.setVisible(False)
@@ -1001,8 +1064,11 @@ class MainWindow(QMainWindow):
             self.mark_changed()
 
     def background_from_video(self):
-        dlg = VideoFrameDialog(self)
-        if dlg.exec() and dlg.result_image is not None:
+        dlg = VideoFrameDialog(self, path=getattr(self, "_last_video", None))
+        ok = dlg.exec()
+        if dlg.path:
+            self._last_video = dlg.path   # 次に開いたとき、同じ動画から始める
+        if ok and dlg.result_image is not None:
             self.bg_path = import_asset(dlg.result_image)
             self.apply_background()
             self.mark_changed()
@@ -1018,15 +1084,15 @@ class MainWindow(QMainWindow):
         if dlg.exec():
             paths = dlg.saved_paths()
             for i, p in enumerate(paths):
-                x = CANVAS_W * (i + 1) / (len(paths) + 1)
-                self.add_image(p, (x, CANVAS_H * 0.55))
+                x = self.cw * (i + 1) / (len(paths) + 1)
+                self.add_image(p, (x, self.ch * 0.55))
             self.refresh_tana()
             self.statusBar().showMessage(f"{len(paths)}体を切り出して置きました（素材棚にも入っています）", 6000)
 
     # ---------------- 保存・書き出し ----------------
     def state(self) -> dict:
         items = sorted(self.items(), key=lambda i: i.zValue())
-        return {"app": "kazari-mado", "version": 1,
+        return {"app": "kazari-mado", "version": 1, "canvas": {"w": self.cw, "h": self.ch},
                 "bg": {"color": self.bg_color.name(), "path": self.bg_path, "dim": self.bg_dim},
                 "items": [i.to_dict() for i in items]}
 
@@ -1034,6 +1100,10 @@ class MainWindow(QMainWindow):
         self.scene.clearSelection()
         for it in self.items():
             self._remove_from_scene(it)
+        cv = d.get("canvas", {})
+        cw, ch = cv.get("w", CANVAS_W), cv.get("h", CANVAS_H)
+        if (cw, ch) != (self.cw, self.ch):
+            self.set_canvas_size(cw, ch)
         bg = d.get("bg", {})
         self.bg_color = QColor(bg.get("color", "#2b6cb0"))
         self.bg_path = bg.get("path", "")
@@ -1046,7 +1116,8 @@ class MainWindow(QMainWindow):
                 print("読めなかった部品:", e, file=sys.stderr)
         self.load_props()
 
-    def render(self, size=(CANVAS_W, CANVAS_H)) -> QImage:
+    def render(self, size=None) -> QImage:
+        size = size or (self.cw, self.ch)
         sel = [i for i in self._live if i.isSelected()]
         self.scene.clearSelection()
         badge_on = self.badge.isVisible()
@@ -1055,7 +1126,7 @@ class MainWindow(QMainWindow):
         img.fill(Qt.black)
         p = QPainter(img)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
-        self.scene.render(p, QRectF(0, 0, size[0], size[1]), QRectF(0, 0, CANVAS_W, CANVAS_H))
+        self.scene.render(p, QRectF(0, 0, size[0], size[1]), QRectF(0, 0, self.cw, self.ch))
         p.end()
         for s in sel:
             s.setSelected(True)
@@ -1083,6 +1154,8 @@ class MainWindow(QMainWindow):
 
     def apply_handoff(self, o: dict):
         """ほかの窓から渡された背景・文字・キャラを、キャンバスに並べる。"""
+        if o.get("format") in ("shorts", "short", "ショート"):
+            self.set_canvas_size(1080, 1920)
         if o.get("background"):
             img = QImage(o["background"])
             if not img.isNull():
@@ -1096,7 +1169,7 @@ class MainWindow(QMainWindow):
             longest = max(len(line) for line in title.splitlines())
             it.size = max(60, min(130, int(820 / max(1, longest))))   # 長い文字は小さめに（左側に収まるように）
             it.rebuild()
-            it.setPos(CANVAS_W * 0.4, CANVAS_H * 0.78)
+            it.setPos(*((self.cw * 0.5, self.ch * 0.26) if self.is_shorts() else (self.cw * 0.4, self.ch * 0.78)))
             self._place(it)
         sub = (o.get("subtitle") or "").strip()
         if sub:
@@ -1105,7 +1178,7 @@ class MainWindow(QMainWindow):
             it.fill, it.line1, it.width1, it.line2, it.width2 = QColor(fill), QColor(l1), w1, QColor(l2), w2
             it.size = 56
             it.rebuild()
-            it.setPos(CANVAS_W * 0.4, CANVAS_H * 0.14)
+            it.setPos(*((self.cw * 0.5, self.ch * 0.12) if self.is_shorts() else (self.cw * 0.4, self.ch * 0.14)))
             self._place(it)
         if o.get("save_dir"):
             self.export_dir = Path(o["save_dir"]).expanduser()
@@ -1160,7 +1233,7 @@ class MainWindow(QMainWindow):
     def new_canvas(self):
         if self.items() and QMessageBox.question(self, "新規", "今のサムネを消して、新しく始めますか？") != QMessageBox.Yes:
             return
-        self.set_state({})
+        self.set_state({"canvas": {"w": self.cw, "h": self.ch}})
         self.mark_changed()
 
     def phone_preview(self):
@@ -1205,7 +1278,9 @@ class MainWindow(QMainWindow):
     def show_help(self):
         QMessageBox.information(self, "かざり窓の使い方", (
             "■ サムネを作る流れ\n"
-            "1. 右の「背景」で色・画像・動画の1場面を選ぶ\n"
+            "0. 上の「形」で、横長（普通の動画）かショート（縦長）を選ぶ\n"
+            "1. 右の「背景」で色・画像を選ぶ。「動画から場面」なら、再生しながら\n"
+            "   気に入った場面で「★候補に入れる」→ 候補から選んで背景に\n"
             "2. 「文字」で文字を置き、右の「おすすめ」で色を選ぶ\n"
             "   縦書き・グラデーションもOK。{ } で囲んだ文字は強調色になります\n"
             "3. 「キャラ切り出し」で、ずんだもん等が並んだ画像から1体ずつ切り出す\n"
@@ -1213,7 +1288,7 @@ class MainWindow(QMainWindow):
             "4. キャラを選んで「縁取り」と「影をつける」で目立たせる\n"
             "5. 「効果パーツ」で集中線や！マークを足す\n"
             "6. 「スマホで確認」で小さくても読めるか見る\n"
-            "7. 「PNGで書き出し」で完成（1280×720）\n\n"
+            "7. 「PNGで書き出し」で完成（横長 1280×720／ショート 1080×1920）\n\n"
             "■ 操作\n"
             "・ドラッグで移動（中央や端にピタッと吸い付きます。Shiftを押すと吸い付きません）\n"
             "・矢印キーで1pxずつ、Shift＋矢印で10pxずつ移動\n"
@@ -1227,7 +1302,7 @@ class MainWindow(QMainWindow):
             f"・素材棚: {TANA}"))
 
 
-HANDOFF_KEYS = ("--background", "--title", "--subtitle", "--chara", "--save-dir", "--name")
+HANDOFF_KEYS = ("--format", "--background", "--title", "--subtitle", "--chara", "--save-dir", "--name")
 
 
 def parse_handoff(argv):

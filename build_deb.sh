@@ -23,11 +23,11 @@ Section: graphics
 Priority: optional
 Architecture: all
 Installed-Size: $SIZE
-Depends: python3, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-numpy, fonts-noto-cjk
+Depends: python3, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-pyside6.qtmultimedia, python3-numpy, fonts-noto-cjk
 Recommends: python3-scipy, ffmpeg
 Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
 Homepage: https://github.com/kenjiiida-commits/KazariMado
-Description: YouTube thumbnail maker for Ubuntu
+Description: YouTube and Shorts thumbnail maker for Ubuntu
  Kazari-mado is an easy YouTube thumbnail maker (1280x720) for Ubuntu,
  designed for people moving from Windows.
  Bold outlined text with double borders and one-click color presets,
@@ -38,8 +38,10 @@ Description: YouTube thumbnail maker for Ubuntu
  Touch up the cutout with erase / restore brushes.
  White outline and drop shadow for characters, flip, resize and rotate.
  Effect parts: speed lines, sweat drop, exclamation mark, arrow and
- circle. Use a scene from a video (made with Kirihari-mado or
- Soramado) as the background.
+ circle. Play a video (made with Kirihari-mado or Soramado), step frame
+ by frame, mark candidate scenes and use one as the background.
+ Supports YouTube Shorts thumbnails (vertical 1080x1920) with a guide
+ for the area covered by the title.
  Material shelf to keep and reuse your characters and parts.
  Snap guides, arrow-key nudge, a marker for the video length badge,
  and a parts list to hide, lock and reorder.
