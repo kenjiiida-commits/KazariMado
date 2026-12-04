@@ -64,6 +64,18 @@ class PhonePreviewDialog(QDialog):
             p.setClipPath(path)
             p.drawImage(r, self.thumb)
             p.restore()
+            # YouTubeの再生時間の表示
+            bw, bh = max(30, r.width() * 0.13), max(15, r.height() * 0.11)
+            br = QRectF(r.right() - bw - 4, r.bottom() - bh - 4, bw, bh)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 200))
+            p.drawRoundedRect(br, 3, 3)
+            bf = QFont("Noto Sans CJK JP")
+            bf.setPixelSize(int(bh * 0.7))
+            bf.setBold(True)
+            p.setFont(bf)
+            p.setPen(Qt.white)
+            p.drawText(br, Qt.AlignCenter, "12:34")
 
         def label(x, y, text):
             p.setPen(sub)

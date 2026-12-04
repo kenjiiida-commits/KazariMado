@@ -26,9 +26,11 @@ from PySide6.QtWidgets import (
 )
 
 try:
-    from .cutout_core import CutoutSettings, crop_rgba, cutout, detect_background_color
+    from .cutout_core import CutoutSettings, crop_rgba, cutout, detect_background_color, find_objects
+    from .refine_dialog import RefineDialog, apply_force
 except ImportError:
-    from cutout_core import CutoutSettings, crop_rgba, cutout, detect_background_color
+    from cutout_core import CutoutSettings, crop_rgba, cutout, detect_background_color, find_objects
+    from refine_dialog import RefineDialog, apply_force
 
 DEFAULT_SAVE_DIR = Path.home() / "Pictures" / "かざり窓" / "切り出し"
 
@@ -239,6 +241,10 @@ class CutoutDialog(QDialog):
         lv = QVBoxLayout()
         lv.addWidget(self.list)
         lv.addWidget(lhint)
+        refine_btn = QPushButton("選んだキャラを手直し…（ブラシ）")
+        refine_btn.setToolTip("残った背景を消したり、欠けた所を戻したりできます")
+        refine_btn.clicked.connect(self._refine)
+        lv.addWidget(refine_btn)
         lv.addWidget(clear_manual)
         list_box.setLayout(lv)
 
@@ -299,6 +305,7 @@ class CutoutDialog(QDialog):
         self._name = Path(path).stem
         self._rgb = qimage_to_rgb(img)
         self._items = []
+        self._force = np.zeros(self._rgb.shape[:2], dtype=np.int8)
         self._auto_bg = True
         self._bg = detect_background_color(self._rgb)
         self._recompute(reset=True)
@@ -345,7 +352,11 @@ class CutoutDialog(QDialog):
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            self._rgba, self._bg, objs = cutout(self._rgb, self._bg, self._settings())
+            self._auto, self._bg, objs = cutout(self._rgb, self._bg, self._settings())
+            self._rgba = self._auto
+            if self._force.any():   # 手直しを重ねて、もう一度キャラを探す
+                self._rgba = apply_force(self._rgb, self._auto, self._force)
+                objs = find_objects(self._rgba[:, :, 3].astype(np.float32) / 255.0)
         finally:
             QApplication.restoreOverrideCursor()
         manual = [it for it in self._items if it["manual"]]
@@ -401,6 +412,21 @@ class CutoutDialog(QDialog):
             return
         self._items.append({"box": (r.x(), r.y(), r.width(), r.height()), "on": True, "manual": True})
         self._refresh()
+
+    def _refine(self):
+        if self._rgba is None:
+            return
+        row = self.list.currentRow()
+        if row < 0:
+            on = [i for i, it in enumerate(self._items) if it["on"]]
+            if not on:
+                QMessageBox.information(self, "キャラを選んでください", "一覧で、手直ししたいキャラをクリックしてください。")
+                return
+            row = on[0]
+        box = self._items[row]["box"]
+        dlg = RefineDialog(self._rgb, self._auto, self._force, box, self)
+        if dlg.exec():
+            self._recompute()
 
     def _clear_manual(self):
         self._items = [it for it in self._items if not it["manual"]]

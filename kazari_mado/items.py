@@ -6,8 +6,8 @@ import random
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPixmap,
-    QPolygonF,
+    QBrush, QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
+    QPixmap, QPolygonF, QTransform,
 )
 from PySide6.QtWidgets import QGraphicsDropShadowEffect, QGraphicsItem
 
@@ -24,13 +24,15 @@ def _sel_pen():
 
 
 class KazariItem(QGraphicsItem):
-    """共通：中心が原点。移動・選択・大きさ・回転・影"""
+    """共通：中心が原点。移動・選択・大きさ・回転・影・表示/ロック"""
     kind = "base"
 
     def __init__(self):
         super().__init__()
-        self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemIsSelectable)
+        self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemIsSelectable
+                      | QGraphicsItem.ItemSendsGeometryChanges)
         self.shadow = False
+        self.locked = False
 
     # 影（ぼかし付き）
     def set_shadow(self, on: bool):
@@ -44,9 +46,26 @@ class KazariItem(QGraphicsItem):
         else:
             self.setGraphicsEffect(None)
 
+    def set_locked(self, on: bool):
+        self.locked = on
+        self.setFlag(QGraphicsItem.ItemIsMovable, not on)
+
+    def label(self) -> str:
+        return self.kind
+
+    # 位置合わせ（ドラッグ中だけ、画面側の snapper が吸い付けを決める）
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.ItemPositionChange:
+            sc = self.scene()
+            snapper = getattr(sc, "snapper", None) if sc else None
+            if snapper:
+                return snapper(self, value)
+        return super().itemChange(change, value)
+
     def base_dict(self):
         return {"kind": self.kind, "x": self.x(), "y": self.y(), "rot": self.rotation(),
-                "scale": self.scale(), "z": self.zValue(), "shadow": self.shadow}
+                "scale": self.scale(), "z": self.zValue(), "shadow": self.shadow,
+                "visible": self.isVisible(), "locked": self.locked}
 
     def apply_base(self, d):
         self.setPos(d.get("x", CANVAS_W / 2), d.get("y", CANVAS_H / 2))
@@ -54,17 +73,46 @@ class KazariItem(QGraphicsItem):
         self.setScale(d.get("scale", 1))
         self.setZValue(d.get("z", 0))
         self.set_shadow(d.get("shadow", False))
+        self.setVisible(d.get("visible", True))
+        self.set_locked(d.get("locked", False))
 
     def paint_selection(self, p: QPainter):
         if self.isSelected():
             p.setBrush(Qt.NoBrush)
-            p.setPen(_sel_pen())
+            pen = _sel_pen()
+            if self.locked:
+                pen.setColor(QColor(230, 120, 0))
+            p.setPen(pen)
             p.drawRect(self.boundingRect())
 
 
 # ------------------------------------------------------------
-# 文字（縁取り2重）
+# 文字（縁取り2重・縦書き・グラデーション・{ }で強調色）
 # ------------------------------------------------------------
+# 縦書きで90度回す文字
+_ROTATE = set("ー－―—〜～…‥「」『』（）()【】［］[]〈〉《》＜＞<>=＝-→←")
+# 縦書きで右上に寄せる文字
+_PUNCT = set("、。，．,.")
+_SMALL = set("ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ")
+
+
+def parse_marked(text: str):
+    """「{ }」で囲んだ所を強調にする。戻り値: [(文字, 強調か)] の行のリスト"""
+    lines, cur, accent = [], [], False
+    for ch in text:
+        if ch == "\n":
+            lines.append(cur)
+            cur = []
+        elif ch == "{":
+            accent = True
+        elif ch == "}":
+            accent = False
+        else:
+            cur.append((ch, accent))
+    lines.append(cur)
+    return lines
+
+
 class TextItem(KazariItem):
     kind = "text"
 
@@ -75,12 +123,22 @@ class TextItem(KazariItem):
         self.size = 110
         self.bold = True
         self.fill = QColor("#ffeb3b")
+        self.gradient = False
+        self.fill2 = QColor("#ff9800")
+        self.accent = QColor("#ff1744")
+        self.vertical = False
         self.line1 = QColor("#000000")
         self.width1 = 10
         self.line2 = QColor("#ffffff")
         self.width2 = 0
-        self._path = QPainterPath()
+        self._main = QPainterPath()
+        self._acc = QPainterPath()
+        self._all = QPainterPath()
         self.rebuild()
+
+    def label(self):
+        t = self.text.replace("\n", " ").replace("{", "").replace("}", "")
+        return "文字「" + (t[:10] + "…" if len(t) > 10 else t) + "」"
 
     def font(self):
         f = QFont(self.family)
@@ -89,24 +147,62 @@ class TextItem(KazariItem):
         f.setWeight(QFont.Black if self.bold else QFont.Normal)
         return f
 
+    def _char_path(self, f, fm, ch):
+        cp = QPainterPath()
+        w = fm.horizontalAdvance(ch)
+        cp.addText(-w / 2, (fm.ascent() - fm.descent()) / 2, f, ch)
+        return cp
+
     def rebuild(self):
         self.prepareGeometryChange()
         f = self.font()
         fm = QFontMetricsF(f)
-        lines = self.text.split("\n") or [""]
-        path = QPainterPath()
-        lh = fm.height() * 1.05
-        for i, line in enumerate(lines):
-            w = fm.horizontalAdvance(line)
-            path.addText(-w / 2, i * lh + fm.ascent(), f, line)
-        r = path.boundingRect()
-        path.translate(-r.center())
-        self._path = path
+        lines = parse_marked(self.text)
+        main, acc = QPainterPath(), QPainterPath()
+        if not self.vertical:
+            lh = fm.height() * 1.05
+            for i, line in enumerate(lines):
+                total = sum(fm.horizontalAdvance(c) for c, _ in line)
+                x = -total / 2
+                y = i * lh + fm.ascent()
+                # 同じ色の文字はまとめて置く（字詰めを自然に）
+                run, run_acc = "", None
+                for c, a in line + [("", None)]:
+                    if a != run_acc and run:
+                        (acc if run_acc else main).addText(x, y, f, run)
+                        x += fm.horizontalAdvance(run)
+                        run = ""
+                    run += c
+                    run_acc = a
+        else:
+            cell = self.size * 1.02
+            colw = self.size * 1.15
+            for col, line in enumerate(lines):
+                cx = -col * colw            # 右から左へ
+                for row, (c, a) in enumerate(line):
+                    cy = row * cell
+                    cp = self._char_path(f, fm, c)
+                    t = QTransform()
+                    if c in _PUNCT:
+                        t.translate(cx + self.size * 0.32, cy - self.size * 0.32)
+                    elif c in _SMALL:
+                        t.translate(cx + self.size * 0.08, cy - self.size * 0.08)
+                    else:
+                        t.translate(cx, cy)
+                    if c in _ROTATE:
+                        t.rotate(90)
+                    (acc if a else main).addPath(t.map(cp))
+        allp = QPainterPath(main)
+        allp.addPath(acc)
+        c = allp.boundingRect().center()
+        for pth in (main, acc, allp):
+            pth.translate(-c)
+        self._main, self._acc, self._all = main, acc, allp
         self.update()
 
     def boundingRect(self):
         m = self.width1 + self.width2 + 4
-        return self._path.boundingRect().adjusted(-m, -m, m, m)
+        return self._all.boundingRect().adjusted(-m, -m, m, m)
 
     def shape(self):
         p = QPainterPath()
@@ -118,15 +214,25 @@ class TextItem(KazariItem):
         for color, width in ((self.line2, self.width1 + self.width2), (self.line1, self.width1)):
             if width > 0 and color.alpha() > 0:
                 pen = QPen(color, width * 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-                p.strokePath(self._path, pen)
-        p.fillPath(self._path, self.fill)
+                p.strokePath(self._all, pen)
+        if self.gradient:
+            r = self._all.boundingRect()
+            g = QLinearGradient(0, r.top(), 0, r.bottom())
+            g.setColorAt(0.0, self.fill)
+            g.setColorAt(1.0, self.fill2)
+            p.fillPath(self._main, QBrush(g))
+        else:
+            p.fillPath(self._main, self.fill)
+        p.fillPath(self._acc, self.accent)
         self.paint_selection(p)
 
     def to_dict(self):
         d = self.base_dict()
+        h = lambda c: c.name(QColor.HexArgb)
         d.update(text=self.text, family=self.family, size=self.size, bold=self.bold,
-                 fill=self.fill.name(QColor.HexArgb), line1=self.line1.name(QColor.HexArgb),
-                 width1=self.width1, line2=self.line2.name(QColor.HexArgb), width2=self.width2)
+                 fill=h(self.fill), gradient=self.gradient, fill2=h(self.fill2), accent=h(self.accent),
+                 vertical=self.vertical, line1=h(self.line1), width1=self.width1,
+                 line2=h(self.line2), width2=self.width2)
         return d
 
     @classmethod
@@ -136,6 +242,10 @@ class TextItem(KazariItem):
         it.size = d.get("size", 110)
         it.bold = d.get("bold", True)
         it.fill = QColor(d.get("fill", "#ffeb3b"))
+        it.gradient = d.get("gradient", False)
+        it.fill2 = QColor(d.get("fill2", "#ff9800"))
+        it.accent = QColor(d.get("accent", "#ff1744"))
+        it.vertical = d.get("vertical", False)
         it.line1 = QColor(d.get("line1", "#000000"))
         it.width1 = d.get("width1", 10)
         it.line2 = QColor(d.get("line2", "#ffffff"))
@@ -160,6 +270,9 @@ class ImageItem(KazariItem):
         self.flip = False
         self._pix = QPixmap()
         self.rebuild()
+
+    def label(self):
+        return "キャラ・画像"
 
     def rebuild(self):
         self.prepareGeometryChange()
@@ -233,6 +346,9 @@ class EffectItem(KazariItem):
         self.amount = d.get("amount", 0)   # 集中線: 線の数 / 丸囲み: 線の太さ
         self.inner = d.get("inner", 0)     # 集中線: 中心の空き（%）
         self.seed = random.randint(1, 10_000)
+
+    def label(self):
+        return EFFECTS.get(self.effect, self.effect)
 
     def boundingRect(self):
         m = 12 + (self.amount if self.effect == "maru" else 0)

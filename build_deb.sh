@@ -30,15 +30,19 @@ Homepage: https://github.com/kenjiiida-commits/KazariMado
 Description: YouTube thumbnail maker for Ubuntu
  Kazari-mado is an easy YouTube thumbnail maker (1280x720) for Ubuntu,
  designed for people moving from Windows.
- Bold outlined text with double borders and one-click color presets.
+ Bold outlined text with double borders and one-click color presets,
+ vertical writing, gradient fill, and accent color for words in { }.
  Character cutout: open an image with several characters on a colored
  background, and each character is cut out one by one with a
  transparent background (title text is skipped automatically).
+ Touch up the cutout with erase / restore brushes.
  White outline and drop shadow for characters, flip, resize and rotate.
  Effect parts: speed lines, sweat drop, exclamation mark, arrow and
  circle. Use a scene from a video (made with Kirihari-mado or
  Soramado) as the background.
  Material shelf to keep and reuse your characters and parts.
+ Snap guides, arrow-key nudge, a marker for the video length badge,
+ and a parts list to hide, lock and reorder.
  Templates, undo, and a phone preview that shows how the thumbnail
  looks on the YouTube app (home, search and related videos).
 CTRL

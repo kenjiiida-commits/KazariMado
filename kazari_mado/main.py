@@ -10,15 +10,16 @@ from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import (
-    QAction, QBrush, QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter,
+    QAction, QBrush, QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPen,
     QPixmap,
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QColorDialog, QDockWidget, QFileDialog, QFontComboBox, QFormLayout,
-    QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox,
+    QGraphicsLineItem, QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsSimpleTextItem, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox,
     QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu,
     QMessageBox, QPlainTextEdit, QPushButton, QSlider, QSpinBox, QStackedWidget, QToolBar,
-    QToolButton, QVBoxLayout, QWidget, QDialog, QScrollArea,
+    QToolButton, QVBoxLayout, QWidget, QDialog, QScrollArea, QTreeWidget, QTreeWidgetItem,
+    QHeaderView,
 )
 
 from . import __version__
@@ -101,9 +102,26 @@ class CanvasView(QGraphicsView):
         super().resizeEvent(e)
         self.fitInView(QRectF(-10, -10, CANVAS_W + 20, CANVAS_H + 20), Qt.KeepAspectRatio)
 
+    def mousePressEvent(self, e):
+        self.win.begin_drag()
+        super().mousePressEvent(e)
+
     def mouseReleaseEvent(self, e):
         super().mouseReleaseEvent(e)
+        self.win.end_drag()
         self.win.mark_changed()
+
+    def keyPressEvent(self, e):
+        moves = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
+        sel = [i for i in self.win.items() if i.isSelected() and not i.locked]
+        if e.key() in moves and sel:
+            step = 10 if e.modifiers() & Qt.ShiftModifier else 1
+            dx, dy = moves[e.key()]
+            for it in sel:
+                it.moveBy(dx * step, dy * step)
+            self.win.mark_changed(delay=True)
+            return
+        super().keyPressEvent(e)
 
     def wheelEvent(self, e):
         it = self.win.current()
@@ -211,13 +229,39 @@ class MainWindow(QMainWindow):
         self.dim_rect.setPen(Qt.NoPen)
         for it in (self.bg_rect, self.bg_pix, self.dim_rect):
             self.scene.addItem(it)
+        guide_pen = QPen(QColor(255, 0, 200), 1, Qt.DashLine)
+        guide_pen.setCosmetic(True)
+        self.guide_v = QGraphicsLineItem(0, 0, 0, CANVAS_H)
+        self.guide_h = QGraphicsLineItem(0, 0, CANVAS_W, 0)
+        for g in (self.guide_v, self.guide_h):
+            g.setPen(guide_pen)
+            g.setZValue(100000)
+            g.setVisible(False)
+            self.scene.addItem(g)
+        self.scene.snapper = None
+        # YouTubeの再生時間（右下）で隠れる場所の目印
+        self.badge = QGraphicsRectItem(CANVAS_W - 196, CANVAS_H - 104, 180, 88)
+        self.badge.setBrush(QColor(0, 0, 0, 170))
+        self.badge.setPen(QPen(QColor(255, 255, 255, 120), 2, Qt.DashLine))
+        self.badge.setZValue(99999)
+        bt = QGraphicsSimpleTextItem("12:34", self.badge)
+        bf = QFont("Noto Sans CJK JP")
+        bf.setPixelSize(44)
+        bf.setBold(True)
+        bt.setFont(bf)
+        bt.setBrush(Qt.white)
+        bt.setPos(CANVAS_W - 196 + (180 - bt.boundingRect().width()) / 2, CANVAS_H - 104 + (88 - bt.boundingRect().height()) / 2)
+        self.badge.setToolTip("YouTubeでは、ここに動画の長さが重なります。大事な文字は置かないように。")
+        self.scene.addItem(self.badge)
         self.view = CanvasView(self.scene, self)
         self.setCentralWidget(self.view)
         self.scene.selectionChanged.connect(self.load_props)
+        self.scene.selectionChanged.connect(self._sync_layer_selection)
 
         self._build_toolbar()
         self._build_props()
         self._build_tana()
+        self._build_layers()
         self._build_shortcuts()
 
         self.history: list[str] = []
@@ -308,6 +352,10 @@ class MainWindow(QMainWindow):
         self.dim = slider(0, 80, 0)
         self.dim.valueChanged.connect(self._bg_dim_changed)
         f.addRow("背景を暗く", self.dim)
+        self.badge_c = QCheckBox("右下に再生時間の位置を表示")
+        self.badge_c.setChecked(True)
+        self.badge_c.toggled.connect(lambda on: self.badge.setVisible(on))
+        f.addRow("", self.badge_c)
         lay.addWidget(bg)
 
         # 選んだもの
@@ -367,7 +415,19 @@ class MainWindow(QMainWindow):
         srow = QHBoxLayout()
         srow.addWidget(self.t_size)
         srow.addWidget(self.t_bold)
+        self.t_vertical = QCheckBox("縦書き")
+        self.t_vertical.toggled.connect(self._text_changed)
+        srow.addWidget(self.t_vertical)
         self.t_fill = ColorButton("#ffeb3b", lambda _: self._text_changed())
+        self.t_grad = QCheckBox("グラデーション")
+        self.t_grad.toggled.connect(self._text_changed)
+        self.t_fill2 = ColorButton("#ff9800", lambda _: self._text_changed())
+        frow = QHBoxLayout(); frow.addWidget(self.t_fill); frow.addWidget(self.t_grad); frow.addWidget(self.t_fill2); frow.addStretch()
+        self.t_accent = ColorButton("#ff1744", lambda _: self._text_changed())
+        arow = QHBoxLayout(); arow.addWidget(self.t_accent)
+        ahint = QLabel("{ } で囲んだ文字の色")
+        ahint.setStyleSheet("color: gray;")
+        arow.addWidget(ahint); arow.addStretch()
         self.t_l1 = ColorButton("#000000", lambda _: self._text_changed())
         self.t_w1 = slider(0, 40, 10)
         self.t_w1.valueChanged.connect(self._text_changed)
@@ -377,9 +437,14 @@ class MainWindow(QMainWindow):
         r1 = QHBoxLayout(); r1.addWidget(self.t_l1); r1.addWidget(self.t_w1)
         r2 = QHBoxLayout(); r2.addWidget(self.t_l2); r2.addWidget(self.t_w2)
         f.addRow("文字", self.t_text)
+        thint = QLabel("例: 背景が{一瞬}で消える！ → 「一瞬」だけ強調色")
+        thint.setStyleSheet("color: gray;")
+        thint.setWordWrap(True)
+        f.addRow("", thint)
         f.addRow("書体", self.t_font)
         f.addRow("大きさ", srow)
-        f.addRow("文字の色", self.t_fill)
+        f.addRow("文字の色", frow)
+        f.addRow("強調色", arow)
         f.addRow("ふち（内）", r1)
         f.addRow("ふち（外）", r2)
         pre = QGridLayout()
@@ -461,7 +526,124 @@ class MainWindow(QMainWindow):
         w.setMinimumWidth(250)
         dock.setWidget(w)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        self.tana_dock = dock
         self.refresh_tana()
+
+    # ---------------- 左：部品の一覧 ----------------
+    def _build_layers(self):
+        dock = QDockWidget("部品の一覧", self)
+        dock.setFeatures(QDockWidget.NoDockWidgetFeatures)
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        self.layers = QTreeWidget()
+        self.layers.setHeaderLabels(["部品（上ほど手前）", "表示", "固定"])
+        self.layers.setRootIsDecorated(False)
+        self.layers.header().setStretchLastSection(False)
+        self.layers.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.layers.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.layers.header().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.layers.itemSelectionChanged.connect(self._layer_selected)
+        self.layers.itemChanged.connect(self._layer_changed)
+        up = QPushButton("▲ 手前へ")
+        up.clicked.connect(lambda: self.step_z(1))
+        down = QPushButton("▼ 奥へ")
+        down.clicked.connect(lambda: self.step_z(-1))
+        note = QLabel("「表示」を外すと隠れます（書き出しにも出ません）。\n「固定」すると、ドラッグで動かなくなります。")
+        note.setStyleSheet("color: gray;")
+        note.setWordWrap(True)
+        r = QHBoxLayout(); r.addWidget(up); r.addWidget(down)
+        lay.addWidget(self.layers, 1)
+        lay.addLayout(r)
+        lay.addWidget(note)
+        dock.setWidget(w)
+        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        self.tabifyDockWidget(self.tana_dock, dock)
+        self.tana_dock.raise_()
+        self._layer_busy = False
+
+    def refresh_layers(self):
+        if not hasattr(self, "layers"):
+            return
+        self._layer_busy = True
+        try:
+            self.layers.clear()
+            for it in sorted(self._live, key=lambda i: i.zValue(), reverse=True):
+                row = QTreeWidgetItem([it.label(), "", ""])
+                row.setFlags(row.flags() | Qt.ItemIsUserCheckable)
+                row.setCheckState(1, Qt.Checked if it.isVisible() else Qt.Unchecked)
+                row.setCheckState(2, Qt.Checked if it.locked else Qt.Unchecked)
+                row.setData(0, Qt.UserRole, id(it))
+                if not it.isVisible():
+                    row.setForeground(0, QColor("gray"))
+                self.layers.addTopLevelItem(row)
+                if it.isSelected():
+                    row.setSelected(True)
+        finally:
+            self._layer_busy = False
+
+    def _item_of(self, row):
+        key = row.data(0, Qt.UserRole)
+        return next((i for i in self._live if id(i) == key), None)
+
+    def _layer_selected(self):
+        if self._layer_busy:
+            return
+        self._layer_busy = True
+        try:
+            chosen = [self._item_of(r) for r in self.layers.selectedItems()]
+            self.scene.clearSelection()
+            for it in chosen:
+                if it and it.isVisible():
+                    it.setSelected(True)
+        finally:
+            self._layer_busy = False
+        self.load_props()
+
+    def _sync_layer_selection(self):
+        if self._layer_busy or not hasattr(self, "layers"):
+            return
+        self._layer_busy = True
+        try:
+            for i in range(self.layers.topLevelItemCount()):
+                row = self.layers.topLevelItem(i)
+                it = self._item_of(row)
+                row.setSelected(bool(it and it.isSelected()))
+        except RuntimeError:
+            pass
+        finally:
+            self._layer_busy = False
+
+    def _layer_changed(self, row, col):
+        if self._layer_busy:
+            return
+        it = self._item_of(row)
+        if not it:
+            return
+        if col == 1:
+            on = row.checkState(1) == Qt.Checked
+            if not on:
+                it.setSelected(False)
+            it.setVisible(on)
+        elif col == 2:
+            it.set_locked(row.checkState(2) == Qt.Checked)
+            it.update()
+        self.mark_changed()
+
+    def step_z(self, direction):
+        it = self.current()
+        if not it:
+            return
+        order = sorted(self._live, key=lambda i: i.zValue())
+        i = order.index(it)
+        j = i + direction
+        if 0 <= j < len(order):
+            other = order[j]
+            a, b = it.zValue(), other.zValue()
+            if a == b:
+                b = a + direction
+            it.setZValue(b)
+            other.setZValue(a)
+            self.mark_changed()
 
     def refresh_tana(self):
         self.tana.clear()
@@ -539,6 +721,11 @@ class MainWindow(QMainWindow):
                 self.t_size.setValue(int(it.size))
                 self.t_bold.setChecked(it.bold)
                 self.t_fill.set_color(it.fill)
+                self.t_vertical.setChecked(it.vertical)
+                self.t_grad.setChecked(it.gradient)
+                self.t_fill2.set_color(it.fill2)
+                self.t_fill2.setEnabled(it.gradient)
+                self.t_accent.set_color(it.accent)
                 self.t_l1.set_color(it.line1)
                 self.t_w1.setValue(int(it.width1))
                 self.t_l2.set_color(it.line2)
@@ -584,6 +771,11 @@ class MainWindow(QMainWindow):
         it.size = self.t_size.value()
         it.bold = self.t_bold.isChecked()
         it.fill = self.t_fill.color
+        it.vertical = self.t_vertical.isChecked()
+        it.gradient = self.t_grad.isChecked()
+        it.fill2 = self.t_fill2.color
+        self.t_fill2.setEnabled(it.gradient)
+        it.accent = self.t_accent.color
         it.line1, it.width1 = self.t_l1.color, self.t_w1.value()
         it.line2, it.width2 = self.t_l2.color, self.t_w2.value()
         it.rebuild()
@@ -626,6 +818,50 @@ class MainWindow(QMainWindow):
             it.seed = random.randint(1, 10_000)
             it.update()
             self.mark_changed()
+
+    # ---------------- 位置合わせ ----------------
+    SNAP = 10
+
+    def begin_drag(self):
+        self.scene.snapper = self.snap
+
+    def end_drag(self):
+        self.scene.snapper = None
+        self.guide_v.setVisible(False)
+        self.guide_h.setVisible(False)
+
+    def snap(self, item, value):
+        """ドラッグ中、中央・端・ほかの部品の中心に吸い付ける（Shiftを押している間は吸い付かない）"""
+        if QApplication.keyboardModifiers() & Qt.ShiftModifier or len(self.scene.selectedItems()) > 1:
+            self.guide_v.setVisible(False)
+            self.guide_h.setVisible(False)
+            return value
+        d = value - item.pos()
+        r = item.sceneBoundingRect().translated(d)
+        others = [o for o in self._live if o is not item and o.isVisible()]
+        tx = [0, 40, CANVAS_W / 2, CANVAS_W - 40, CANVAS_W] + [o.sceneBoundingRect().center().x() for o in others]
+        ty = [0, 40, CANVAS_H / 2, CANVAS_H - 40, CANVAS_H] + [o.sceneBoundingRect().center().y() for o in others]
+
+        def best(cands, targets):
+            res = None
+            for c in cands:
+                for t in targets:
+                    diff = t - c
+                    if abs(diff) <= self.SNAP and (res is None or abs(diff) < abs(res[0])):
+                        res = (diff, t)
+            return res
+
+        bx = best((r.left(), r.center().x(), r.right()), tx)
+        by = best((r.top(), r.center().y(), r.bottom()), ty)
+        if bx:
+            value.setX(value.x() + bx[0])
+            self.guide_v.setLine(bx[1], 0, bx[1], CANVAS_H)
+        if by:
+            value.setY(value.y() + by[0])
+            self.guide_h.setLine(0, by[1], CANVAS_W, by[1])
+        self.guide_v.setVisible(bool(bx))
+        self.guide_h.setVisible(bool(by))
+        return value
 
     # ---------------- 追加・削除 ----------------
     def _place(self, it: KazariItem, select=True):
@@ -813,6 +1049,8 @@ class MainWindow(QMainWindow):
     def render(self, size=(CANVAS_W, CANVAS_H)) -> QImage:
         sel = [i for i in self._live if i.isSelected()]
         self.scene.clearSelection()
+        badge_on = self.badge.isVisible()
+        self.badge.setVisible(False)
         img = QImage(size[0], size[1], QImage.Format_ARGB32)
         img.fill(Qt.black)
         p = QPainter(img)
@@ -821,11 +1059,12 @@ class MainWindow(QMainWindow):
         p.end()
         for s in sel:
             s.setSelected(True)
+        self.badge.setVisible(badge_on)
         return img
 
     def render_item(self, item: KazariItem) -> QImage:
         """1つの部品だけを透明背景で画像にする"""
-        hidden = [i for i in self._live + [self.bg_rect, self.bg_pix, self.dim_rect] if i is not item and i.isVisible()]
+        hidden = [i for i in self._live + [self.bg_rect, self.bg_pix, self.dim_rect, self.badge] if i is not item and i.isVisible()]
         for i in hidden:
             i.setVisible(False)
         was = item.isSelected()
@@ -907,9 +1146,11 @@ class MainWindow(QMainWindow):
         self.history.append(s)
         self.history = self.history[-100:]
         self.hidx = len(self.history) - 1
+        self.refresh_layers()
 
     def _restore(self):
         self.set_state(json.loads(self.history[self.hidx]))
+        self.refresh_layers()
 
     def undo(self):
         if self.focusWidget() is self.t_text:
@@ -931,15 +1172,21 @@ class MainWindow(QMainWindow):
             "■ サムネを作る流れ\n"
             "1. 右の「背景」で色・画像・動画の1場面を選ぶ\n"
             "2. 「文字」で文字を置き、右の「おすすめ」で色を選ぶ\n"
+            "   縦書き・グラデーションもOK。{ } で囲んだ文字は強調色になります\n"
             "3. 「キャラ切り出し」で、ずんだもん等が並んだ画像から1体ずつ切り出す\n"
+            "   うまく切れない所は「手直し」のブラシで消す・戻す\n"
             "4. キャラを選んで「縁取り」と「影をつける」で目立たせる\n"
             "5. 「効果パーツ」で集中線や！マークを足す\n"
             "6. 「スマホで確認」で小さくても読めるか見る\n"
             "7. 「PNGで書き出し」で完成（1280×720）\n\n"
             "■ 操作\n"
-            "・ドラッグで移動、Ctrl＋ホイールで大きさ\n"
+            "・ドラッグで移動（中央や端にピタッと吸い付きます。Shiftを押すと吸い付きません）\n"
+            "・矢印キーで1pxずつ、Shift＋矢印で10pxずつ移動\n"
+            "・Ctrl＋ホイールで大きさ\n"
             "・Delete で削除、Ctrl+Z で元に戻す、Ctrl+D で複製\n"
-            "・画像ファイルをサムネの上へドラッグしても置けます\n\n"
+            "・画像ファイルをサムネの上へドラッグしても置けます\n"
+            "・左の「部品の一覧」で、隠す・固定する・重なり順を変える\n"
+            "・右下の黒い四角は、YouTubeで再生時間が重なる場所です（書き出しには出ません）\n\n"
             "■ 保存場所\n"
             f"・書き出し: {PICS}\n"
             f"・素材棚: {TANA}"))
