@@ -1081,9 +1081,44 @@ class MainWindow(QMainWindow):
         item.setSelected(was)
         return img
 
+    def apply_handoff(self, o: dict):
+        """ほかの窓から渡された背景・文字・キャラを、キャンバスに並べる。"""
+        if o.get("background"):
+            img = QImage(o["background"])
+            if not img.isNull():
+                self.bg_path = import_asset(img)
+                self.apply_background()
+        if o.get("chara"):
+            self.add_image(o["chara"])
+        title = (o.get("title") or "").strip()
+        if title:
+            it = TextItem(title)
+            longest = max(len(line) for line in title.splitlines())
+            it.size = max(60, min(130, int(820 / max(1, longest))))   # 長い文字は小さめに（左側に収まるように）
+            it.rebuild()
+            it.setPos(CANVAS_W * 0.4, CANVAS_H * 0.78)
+            self._place(it)
+        sub = (o.get("subtitle") or "").strip()
+        if sub:
+            it = TextItem(sub)
+            _, fill, l1, w1, l2, w2 = TEXT_PRESETS[1]                   # 白＋赤ふち
+            it.fill, it.line1, it.width1, it.line2, it.width2 = QColor(fill), QColor(l1), w1, QColor(l2), w2
+            it.size = 56
+            it.rebuild()
+            it.setPos(CANVAS_W * 0.4, CANVAS_H * 0.14)
+            self._place(it)
+        if o.get("save_dir"):
+            self.export_dir = Path(o["save_dir"]).expanduser()
+        if o.get("name"):
+            self.export_name = "".join(c for c in o["name"] if c not in '/\\:*?"<>|')
+        self.mark_changed()
+        self.statusBar().showMessage("渡された背景・文字・キャラを並べました。自由に飾ってください", 8000)
+
     def export_png(self):
-        PICS.mkdir(parents=True, exist_ok=True)
-        default = PICS / f"サムネ_{time.strftime('%Y%m%d_%H%M')}.png"
+        folder = getattr(self, "export_dir", None) or PICS
+        folder.mkdir(parents=True, exist_ok=True)
+        name = getattr(self, "export_name", "") or f"サムネ_{time.strftime('%Y%m%d_%H%M')}"
+        default = folder / f"{name}.png"
         path, _ = QFileDialog.getSaveFileName(self, "サムネを書き出す", str(default), "PNG (*.png);;JPEG (*.jpg)")
         if not path:
             return
@@ -1192,17 +1227,49 @@ class MainWindow(QMainWindow):
             f"・素材棚: {TANA}"))
 
 
+HANDOFF_KEYS = ("--background", "--title", "--subtitle", "--chara", "--save-dir", "--name")
+
+
+def parse_handoff(argv):
+    """ほかの窓（きりはり窓など）から渡された指定を読む。
+    例: kazari-mado --background 場面.png --title "土星へ行くのだ" --chara ずんだもん.png --save-dir ~/動画/今月の星空
+    → ({"background": …, "title": …}, [そのほかのファイル])"""
+    opts, files = {}, []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        key = next((k for k in HANDOFF_KEYS if a == k or a.startswith(k + "=")), None)
+        if key is None:
+            files.append(a)
+            i += 1
+            continue
+        if a.startswith(key + "="):
+            val = a[len(key) + 1:]
+        elif i + 1 < len(argv):
+            val = argv[i + 1]
+            i += 1
+        else:
+            val = ""
+        if val:
+            opts[key[2:].replace("-", "_")] = val
+        i += 1
+    return opts, files
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP)
     app.setDesktopFileName(APP)
     app.setWindowIcon(QIcon.fromTheme(APP))
     w = MainWindow()
-    for a in sys.argv[1:]:
+    opts, files = parse_handoff(sys.argv[1:])
+    for a in files:
         if a.endswith(".kazari"):
             w.load_file(a)
         elif a.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
             w.add_image(a)
+    if opts:
+        w.apply_handoff(opts)
     w.show()
     sys.exit(app.exec())
 
