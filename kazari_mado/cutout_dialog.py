@@ -308,6 +308,7 @@ class CutoutDialog(QDialog):
         self._force = np.zeros(self._rgb.shape[:2], dtype=np.int8)
         self._auto_bg = True
         self._bg = detect_background_color(self._rgb)
+        self._auto_holes()
         self._recompute(reset=True)
 
     # ---------- 背景色 ----------
@@ -326,6 +327,16 @@ class CutoutDialog(QDialog):
         self.pick_btn.setChecked(False)
         self._schedule()
 
+    def _auto_holes(self):
+        """背景が白や黒のときは、服や白目も同じ色のことが多いので「すき間も透明」を切っておく"""
+        bg = np.array(self._bg, dtype=float)
+        plain = np.abs(bg - 255).max() < 40 or bg.max() < 40
+        self.holes.blockSignals(True)
+        self.holes.setChecked(not plain)
+        self.holes.blockSignals(False)
+        self.holes.setToolTip("背景が白・黒の画像では、服や白目まで消えないように最初は切ってあります。\n"
+                              "すき間が残ったら、手直しブラシで消してください。" if plain else "")
+
     def _choose_color(self):
         c = QColorDialog.getColor(QColor(*(self._bg or (255, 255, 255))), self, "背景色")
         if c.isValid():
@@ -337,6 +348,7 @@ class CutoutDialog(QDialog):
         if self._rgb is not None:
             self._bg = detect_background_color(self._rgb)
             self._auto_bg = True
+            self._auto_holes()
             self._schedule()
 
     # ---------- 計算 ----------
@@ -366,12 +378,12 @@ class CutoutDialog(QDialog):
         for o in objs:
             box = (o.x, o.y, o.w, o.h)
             on = o.likely_character if reset or box not in old else old[box]
-            self._items.append({"box": box, "on": on, "manual": False})
+            self._items.append({"box": box, "on": on, "manual": False, "obj": o})
         self._items += manual
         self._refresh()
 
-    def _crop(self, box):
-        return crop_rgba(self._rgba, box, self.margin.value())
+    def _crop(self, it):
+        return crop_rgba(self._rgba, it["box"], self.margin.value(), it.get("obj"))
 
     def _refresh(self):
         self._update_swatch()
@@ -386,7 +398,7 @@ class CutoutDialog(QDialog):
         self.list.blockSignals(True)
         self.list.clear()
         for i, it in enumerate(self._items, 1):
-            qi = rgba_to_qimage(self._crop(it["box"]))
+            qi = rgba_to_qimage(self._crop(it))
             x, y, w, h = it["box"]
             kind = "ドラッグで足した範囲" if it["manual"] else ("キャラ" if it["on"] else "文字・小物？")
             item = QListWidgetItem(QIcon(QPixmap.fromImage(qi)), f"{i}. {kind}\n{w}×{h}")
@@ -446,7 +458,7 @@ class CutoutDialog(QDialog):
             while path.exists():
                 path = folder / f"{self._name}_{n}_{k}.png"
                 k += 1
-            rgba_to_qimage(self._crop(it["box"])).save(str(path), "PNG")
+            rgba_to_qimage(self._crop(it)).save(str(path), "PNG")
             paths.append(str(path))
         return paths
 
@@ -477,7 +489,7 @@ class CutoutDialog(QDialog):
 
     def selected_images(self) -> list[QImage]:
         """選んだキャラを QImage（透明つき）で返す"""
-        return [rgba_to_qimage(self._crop(it["box"])) for it in self._items if it["on"]]
+        return [rgba_to_qimage(self._crop(it)) for it in self._items if it["on"]]
 
 
 if __name__ == "__main__":

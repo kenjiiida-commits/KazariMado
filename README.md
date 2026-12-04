@@ -21,7 +21,7 @@ Windowsから来た人でも、かんたんに目立つサムネが作れます�
 
 端末なら:
 
-    sudo apt install ./kazari-mado_0.2.0_all.deb
+    sudo apt install ./kazari-mado_0.3.1_all.deb
 
 ## 保存場所
 - 書き出したサムネ：`~/ピクチャ/かざり窓/`
