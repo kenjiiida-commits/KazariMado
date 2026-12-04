@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Kazari-mado
+Name[ja]=かざり窓
+GenericName=Thumbnail Maker
+GenericName[ja]=サムネイル作成
+Comment=YouTube thumbnail maker (outlined text, character cutout, effects)
+Comment[ja]=YouTubeサムネイル作成（縁取り文字・キャラ切り出し・集中線）
+Exec=kazari-mado %F
+Icon=kazari-mado
+Terminal=false
+Categories=Graphics;2DGraphics;
+Keywords=thumbnail;youtube;cutout;サムネ;サムネイル;切り抜き;ずんだもん;
+StartupWMClass=kazari-mado
