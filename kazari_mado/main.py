@@ -103,10 +103,25 @@ class CanvasView(QGraphicsView):
         self.fitInView(QRectF(-10, -10, self.win.cw + 20, self.win.ch + 20), Qt.KeepAspectRatio)
 
     def mousePressEvent(self, e):
+        if self.win.bg_drag and e.button() == Qt.LeftButton:
+            self._bg_last = self.mapToScene(e.position().toPoint())
+            return
         self.win.begin_drag()
         super().mousePressEvent(e)
 
+    def mouseMoveEvent(self, e):
+        if self.win.bg_drag and getattr(self, "_bg_last", None) is not None:
+            p = self.mapToScene(e.position().toPoint())
+            self.win.drag_background(p.x() - self._bg_last.x(), p.y() - self._bg_last.y())
+            self._bg_last = p
+            return
+        super().mouseMoveEvent(e)
+
     def mouseReleaseEvent(self, e):
+        if getattr(self, "_bg_last", None) is not None:
+            self._bg_last = None
+            self.win.mark_changed()
+            return
         super().mouseReleaseEvent(e)
         self.win.end_drag()
         self.win.mark_changed()
@@ -219,6 +234,11 @@ class MainWindow(QMainWindow):
         self.bg_color = QColor("#2b6cb0")
         self.bg_path = ""
         self.bg_dim = 0
+        self.bg_fit = "cover"      # cover: 枠いっぱい（はみ出しは切る） / contain: 全体を入れる（余白はぼかし）
+        self.bg_px = 0.5           # 切り取る位置（0=左端・上端、0.5=真ん中、1=右端・下端）
+        self.bg_py = 0.5
+        self.bg_drag = False       # 背景をドラッグで動かす モード
+        self._bg_src: QPixmap | None = None
         self.bg_rect = QGraphicsRectItem(0, 0, self.cw, self.ch)
         self.bg_rect.setZValue(-3000)
         self.bg_rect.setPen(Qt.NoPen)
@@ -361,6 +381,22 @@ class MainWindow(QMainWindow):
         self.dim = slider(0, 80, 0)
         self.dim.valueChanged.connect(self._bg_dim_changed)
         f.addRow("背景を暗く", self.dim)
+        self.bg_fit_box = QComboBox()
+        self.bg_fit_box.addItem("枠いっぱい（はみ出しは切る）")
+        self.bg_fit_box.addItem("全体を入れる（余白はぼかし）")
+        self.bg_fit_box.currentIndexChanged.connect(self._bg_fit_changed)
+        f.addRow("収め方", self.bg_fit_box)
+        self.bg_x = slider(0, 100, 50)
+        self.bg_y = slider(0, 100, 50)
+        self.bg_x.valueChanged.connect(self._bg_pos_changed)
+        self.bg_y.valueChanged.connect(self._bg_pos_changed)
+        f.addRow("見せる所（横）", self.bg_x)
+        f.addRow("見せる所（縦）", self.bg_y)
+        self.bg_drag_btn = QPushButton("背景をドラッグで動かす")
+        self.bg_drag_btn.setCheckable(True)
+        self.bg_drag_btn.setToolTip("押している間は、サムネの上をドラッグすると背景の見える所が動きます")
+        self.bg_drag_btn.toggled.connect(lambda on: setattr(self, "bg_drag", on))
+        f.addRow("", self.bg_drag_btn)
         self.badge_c = QCheckBox("YouTubeで隠れる場所を表示")
         self.badge_c.setChecked(True)
         self.badge_c.toggled.connect(lambda on: self.badge.setVisible(on))
@@ -1023,24 +1059,109 @@ class MainWindow(QMainWindow):
             self.mark_changed()
 
     # ---------------- 背景 ----------------
+    def _bg_pixmap(self):
+        if self._bg_src is None or getattr(self, "_bg_src_path", None) != self.bg_path:
+            self._bg_src = QPixmap(self.bg_path)
+            self._bg_src_path = self.bg_path
+        return self._bg_src
+
     def apply_background(self):
         self.bg_rect.setBrush(self.bg_color)
         if self.bg_path and Path(self.bg_path).exists():
-            pm = QPixmap(self.bg_path)
-            # 1280×720 をすき間なく覆う（はみ出しは中央で切る）
-            s = max(self.cw / pm.width(), self.ch / pm.height())
-            pm = pm.scaled(int(pm.width() * s + 0.5), int(pm.height() * s + 0.5),
-                           Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-            self.bg_pix.setPixmap(pm)
-            self.bg_pix.setPos((self.cw - pm.width()) / 2, (self.ch - pm.height()) / 2)
+            src = self._bg_pixmap()
+            cw, ch = self.cw, self.ch
+            cover = max(cw / src.width(), ch / src.height())
+            if self.bg_fit == "contain":
+                # 全体を入れる。余白は同じ画像を大きくぼかして埋める
+                out = QPixmap(cw, ch)
+                out.fill(Qt.black)
+                p = QPainter(out)
+                p.setRenderHint(QPainter.SmoothPixmapTransform)
+                small = src.scaled(max(1, src.width() // 24), max(1, src.height() // 24),
+                                   Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                bw, bh = src.width() * cover, src.height() * cover
+                p.setOpacity(0.85)
+                p.drawPixmap(QRectF((cw - bw) / 2, (ch - bh) / 2, bw, bh), small, QRectF(small.rect()))
+                p.setOpacity(1.0)
+                fit = min(cw / src.width(), ch / src.height())
+                fw, fh = src.width() * fit, src.height() * fit
+                p.drawPixmap(QRectF((cw - fw) / 2, (ch - fh) / 2, fw, fh), src, QRectF(src.rect()))
+                p.end()
+                self.bg_pix.setPixmap(out)
+                self.bg_pix.setPos(0, 0)
+            else:
+                # 枠いっぱい。はみ出した分は bg_px / bg_py の位置で切る
+                pm = src.scaled(int(src.width() * cover + 0.5), int(src.height() * cover + 0.5),
+                                Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                self.bg_pix.setPixmap(pm)
+                self.bg_pix.setPos((cw - pm.width()) * self.bg_px, (ch - pm.height()) * self.bg_py)
             self.bg_pix.setVisible(True)
         else:
             self.bg_pix.setVisible(False)
         self.dim_rect.setBrush(QColor(0, 0, 0, int(self.bg_dim * 2.55)))
         self.bg_color_btn.set_color(self.bg_color)
-        self.dim.blockSignals(True)
+        self._sync_bg_controls()
+
+    def _sync_bg_controls(self):
+        if not hasattr(self, "bg_fit_box"):
+            return
+        has = bool(self.bg_path)
+        for w_ in (self.dim, self.bg_fit_box, self.bg_x, self.bg_y, self.bg_drag_btn):
+            w_.blockSignals(True)
         self.dim.setValue(self.bg_dim)
-        self.dim.blockSignals(False)
+        self.bg_fit_box.setCurrentIndex(1 if self.bg_fit == "contain" else 0)
+        self.bg_x.setValue(int(round(self.bg_px * 100)))
+        self.bg_y.setValue(int(round(self.bg_py * 100)))
+        # はみ出す向きだけ動かせる
+        over_x = over_y = False
+        if has and self._bg_src is not None and not self._bg_src.isNull():
+            r_img = self._bg_src.width() / self._bg_src.height()
+            r_cv = self.cw / self.ch
+            over_x, over_y = r_img > r_cv + 0.01, r_img < r_cv - 0.01
+        cover = self.bg_fit == "cover"
+        self.bg_fit_box.setEnabled(has)
+        self.bg_x.setEnabled(has and cover and over_x)
+        self.bg_y.setEnabled(has and cover and over_y)
+        self.bg_drag_btn.setEnabled(has and cover and (over_x or over_y))
+        if not self.bg_drag_btn.isEnabled():
+            self.bg_drag = False
+        self.bg_drag_btn.setChecked(self.bg_drag)
+        for w_ in (self.dim, self.bg_fit_box, self.bg_x, self.bg_y, self.bg_drag_btn):
+            w_.blockSignals(False)
+
+    def set_background_image(self, img: QImage):
+        """背景の画像を決める。縦長の画像は、頭が残るように上寄りで切る"""
+        self.bg_path = import_asset(img)
+        self.bg_fit = "cover"
+        self.bg_px = 0.5
+        r_img, r_cv = img.width() / max(1, img.height()), self.cw / self.ch
+        self.bg_py = 0.5
+        if r_img < r_cv - 0.01:
+            # 縦にはみ出す画像: 画像の上から4%の所が枠の上に来るように切る（頭が残りやすい）
+            h = img.height() * self.cw / img.width()
+            self.bg_py = min(0.5, 0.04 * h / (h - self.ch))
+        self.apply_background()
+
+    def _bg_fit_changed(self, idx):
+        self.bg_fit = "contain" if idx == 1 else "cover"
+        self.apply_background()
+        self.mark_changed()
+
+    def _bg_pos_changed(self, *_):
+        self.bg_px = self.bg_x.value() / 100
+        self.bg_py = self.bg_y.value() / 100
+        self.apply_background()
+        self.mark_changed(delay=True)
+
+    def drag_background(self, dx, dy):
+        """背景をドラッグで動かす（画面上の移動量 → 切り取る位置）"""
+        pm = self.bg_pix.pixmap()
+        ox, oy = self.cw - pm.width(), self.ch - pm.height()
+        if ox < -1:
+            self.bg_px = min(1.0, max(0.0, self.bg_px + dx / ox))
+        if oy < -1:
+            self.bg_py = min(1.0, max(0.0, self.bg_py + dy / oy))
+        self.apply_background()
 
     def _bg_color_changed(self, c):
         self.bg_color = QColor(c)
@@ -1059,8 +1180,7 @@ class MainWindow(QMainWindow):
             img = QImage(path)
             if img.isNull():
                 return
-            self.bg_path = import_asset(img)
-            self.apply_background()
+            self.set_background_image(img)
             self.mark_changed()
 
     def background_from_video(self):
@@ -1069,8 +1189,7 @@ class MainWindow(QMainWindow):
         if dlg.path:
             self._last_video = dlg.path   # 次に開いたとき、同じ動画から始める
         if ok and dlg.result_image is not None:
-            self.bg_path = import_asset(dlg.result_image)
-            self.apply_background()
+            self.set_background_image(dlg.result_image)
             self.mark_changed()
 
     def clear_background_image(self):
@@ -1093,7 +1212,8 @@ class MainWindow(QMainWindow):
     def state(self) -> dict:
         items = sorted(self.items(), key=lambda i: i.zValue())
         return {"app": "kazari-mado", "version": 1, "canvas": {"w": self.cw, "h": self.ch},
-                "bg": {"color": self.bg_color.name(), "path": self.bg_path, "dim": self.bg_dim},
+                "bg": {"color": self.bg_color.name(), "path": self.bg_path, "dim": self.bg_dim,
+                       "fit": self.bg_fit, "px": self.bg_px, "py": self.bg_py},
                 "items": [i.to_dict() for i in items]}
 
     def set_state(self, d: dict):
@@ -1108,6 +1228,9 @@ class MainWindow(QMainWindow):
         self.bg_color = QColor(bg.get("color", "#2b6cb0"))
         self.bg_path = bg.get("path", "")
         self.bg_dim = bg.get("dim", 0)
+        self.bg_fit = bg.get("fit", "cover")
+        self.bg_px = bg.get("px", 0.5)
+        self.bg_py = bg.get("py", 0.5)
         self.apply_background()
         for idata in d.get("items", []):
             try:
@@ -1159,8 +1282,7 @@ class MainWindow(QMainWindow):
         if o.get("background"):
             img = QImage(o["background"])
             if not img.isNull():
-                self.bg_path = import_asset(img)
-                self.apply_background()
+                self.set_background_image(img)
         if o.get("chara"):
             self.add_image(o["chara"])
         title = (o.get("title") or "").strip()
@@ -1279,7 +1401,9 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "かざり窓の使い方", (
             "■ サムネを作る流れ\n"
             "0. 上の「形」で、横長（普通の動画）かショート（縦長）を選ぶ\n"
-            "1. 右の「背景」で色・画像を選ぶ。「動画から場面」なら、再生しながら\n"
+            "1. 右の「背景」で色・画像を選ぶ。画像が枠からはみ出す時は「見せる所」や\n"
+            "   「背景をドラッグで動かす」で位置を調整。「全体を入れる」なら切らずに全部入ります\n"
+            "   「動画から場面」なら、再生しながら\n"
             "   気に入った場面で「★候補に入れる」→ 候補から選んで背景に\n"
             "2. 「文字」で文字を置き、右の「おすすめ」で色を選ぶ\n"
             "   縦書き・グラデーションもOK。{ } で囲んだ文字は強調色になります\n"
