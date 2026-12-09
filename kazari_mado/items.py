@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os
 import random
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -268,10 +269,14 @@ class ImageItem(KazariItem):
         self.outline = 0
         self.outline_color = QColor("#ffffff")
         self.flip = False
+        self.psd = ""            # PSD の立ち絵から作ったときの PSD の場所（表情を変えるため）
+        self.psd_state = {}      # そのときのレイヤーの表示 {id: bool}
         self._pix = QPixmap()
         self.rebuild()
 
     def label(self):
+        if self.psd:
+            return "PSD立ち絵「" + os.path.splitext(os.path.basename(self.psd))[0][:10] + "」"
         return "キャラ・画像"
 
     def rebuild(self):
@@ -300,6 +305,8 @@ class ImageItem(KazariItem):
         d = self.base_dict()
         d.update(path=self.path, outline=self.outline,
                  outline_color=self.outline_color.name(QColor.HexArgb), flip=self.flip)
+        if self.psd:
+            d.update(psd=self.psd, psd_state={str(k): bool(v) for k, v in self.psd_state.items()})
         return d
 
     @classmethod
@@ -308,6 +315,8 @@ class ImageItem(KazariItem):
         it.outline = d.get("outline", 0)
         it.outline_color = QColor(d.get("outline_color", "#ffffff"))
         it.flip = d.get("flip", False)
+        it.psd = d.get("psd", "")
+        it.psd_state = {int(k): bool(v) for k, v in d.get("psd_state", {}).items()}
         it.rebuild()
         it.apply_base(d)
         return it

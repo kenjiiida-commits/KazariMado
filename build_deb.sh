@@ -36,6 +36,8 @@ Description: YouTube and Shorts thumbnail maker for Ubuntu
  background, and each character is cut out one by one with a
  transparent background (title text is skipped automatically).
  Touch up the cutout with erase / restore brushes.
+ Layered PSD characters (PSDTool style): pick eyes and mouth to make
+ an expression, and change the expression later.
  White outline and drop shadow for characters, flip, resize and rotate.
  Effect parts: speed lines, sweat drop, exclamation mark, arrow and
  circle. Play a video (made with Kirihari-mado or Soramado), step frame

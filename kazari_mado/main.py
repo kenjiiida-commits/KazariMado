@@ -28,6 +28,7 @@ from .items import (
     CANVAS_H, CANVAS_W, EFFECTS, EffectItem, ImageItem, KazariItem, TextItem, item_from_dict,
 )
 from .phone_preview import PhonePreviewDialog
+from .psd_dialog import PsdPoseDialog, is_psd, last_state, load_psd, remember_state
 from .video_frame import VideoFrameDialog
 
 APP = "kazari-mado"
@@ -159,6 +160,8 @@ class CanvasView(QGraphicsView):
             p = url.toLocalFile()
             if p.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp")):
                 self.win.add_image(p)
+            elif is_psd(p):
+                self.win.open_psd(p)
 
 
 class TemplateDialog(QDialog):
@@ -324,6 +327,7 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         act("文字", self.add_text)
         act("キャラ画像", self.pick_image)
+        act("PSD立ち絵", self.pick_psd, "目や口がレイヤーに分かれたPSDの立ち絵から、表情を選んで置きます")
         act("キャラ切り出し", self.open_cutout, "キャラが並んだ画像から1体ずつ切り出して背景を透明に")
         act("動画から場面", self.background_from_video, "動画を再生しながら、背景にする場面を選びます")
         eff = QToolButton()
@@ -512,6 +516,10 @@ class MainWindow(QMainWindow):
         r = QHBoxLayout(); r.addWidget(self.i_color); r.addWidget(self.i_w)
         f.addRow("縁取り", r)
         f.addRow("", self.i_flip)
+        self.i_expr = QPushButton("表情を変える…（PSD）")
+        self.i_expr.setToolTip("PSDの立ち絵から置いたキャラは、あとから目や口を選び直せます")
+        self.i_expr.clicked.connect(self.change_expression)
+        f.addRow("", self.i_expr)
         tip = QLabel("白い太めの縁＋影で、キャラがぐっと目立ちます")
         tip.setStyleSheet("color: gray;")
         tip.setWordWrap(True)
@@ -780,6 +788,7 @@ class MainWindow(QMainWindow):
                 self.i_w.setValue(int(it.outline))
                 self.i_color.set_color(it.outline_color)
                 self.i_flip.setChecked(it.flip)
+                self.i_expr.setVisible(bool(it.psd))
             elif isinstance(it, EffectItem):
                 self.stack.setCurrentIndex(3)
                 self.e_color.set_color(it.color)
@@ -993,15 +1002,86 @@ class MainWindow(QMainWindow):
 
     def pick_image(self):
         path, _ = QFileDialog.getOpenFileName(self, "キャラ画像を選ぶ", str(TANA),
-                                              "画像 (*.png *.webp *.jpg *.jpeg *.bmp)")
+                                              "画像・PSD (*.png *.webp *.jpg *.jpeg *.bmp *.psd)")
         if path:
-            self.add_image(path)
+            if is_psd(path):
+                self.open_psd(path)
+            else:
+                self.add_image(path)
+
+    # ---------------- PSD の立ち絵 ----------------
+    def pick_psd(self):
+        path, _ = QFileDialog.getOpenFileName(self, "PSD の立ち絵を選ぶ", str(Path.home()), "PSD (*.psd)")
+        if path:
+            self.open_psd(path)
+
+    def _psd_to_tana(self, img: QImage, psd_path: str):
+        d = TANA / "PSD立ち絵"
+        d.mkdir(parents=True, exist_ok=True)
+        img.save(str(d / f"{Path(psd_path).stem}_{time.strftime('%m%d_%H%M%S')}.png"), "PNG")
+        self.refresh_tana()
+
+    def open_psd(self, path: str, item: "ImageItem | None" = None):
+        """PSD から表情を選ぶ。item があれば、その立ち絵の表情を変える（位置や大きさはそのまま）"""
+        if not Path(path).exists():
+            QMessageBox.warning(self, "PSD の立ち絵", f"PSD が見つかりません：\n{path}")
+            return None
+        psd = load_psd(self, path)
+        if psd is None:
+            return None
+        state = (item.psd_state if item is not None and item.psd_state else last_state(DATA, path))
+        dlg = PsdPoseDialog(self, psd, state, replacing=item is not None)
+        if not dlg.exec() or dlg.image is None:
+            return None
+        remember_state(DATA, path, dlg.state)
+        if dlg.to_tana.isChecked():
+            self._psd_to_tana(dlg.image, path)
+        if item is not None:
+            item.path = import_asset(dlg.image)
+            item.src = QImage(item.path)
+            item.psd_state = dict(dlg.state)
+            item.rebuild()
+            self.mark_changed()
+            return item
+        it = self.add_image_qimage(dlg.image)
+        if it is not None:
+            it.psd, it.psd_state = path, dict(dlg.state)
+            self.mark_changed()
+        return it
+
+    def place_psd_quietly(self, path: str):
+        """ほかの窓から PSD を受け取ったとき：画面を出さず、前に選んだ表情（なければ PSD のまま）で置く"""
+        psd = load_psd(self, path)
+        if psd is None:
+            return None
+        from .psd import fix_state
+        st = psd.default_state()
+        memo = last_state(DATA, path)
+        if memo:
+            st.update({int(k): bool(v) for k, v in memo.items()})
+            st = fix_state(psd.root, st)
+        img = psd.composite(st, psd.bbox([st]))
+        it = self.add_image_qimage(img)
+        if it is not None:
+            it.psd, it.psd_state = path, st
+            self.mark_changed()
+        return it
+
+    def change_expression(self):
+        it = self.current()
+        if isinstance(it, ImageItem) and it.psd:
+            self.open_psd(it.psd, it)
 
     def add_image(self, path: str, pos=None):
+        if is_psd(path):
+            return self.open_psd(path)
         img = QImage(path)
         if img.isNull():
             QMessageBox.warning(self, "開けません", f"画像を開けませんでした:\n{path}")
             return
+        return self.add_image_qimage(img, pos)
+
+    def add_image_qimage(self, img: QImage, pos=None):
         it = ImageItem(import_asset(img))
         h = it.boundingRect().height()
         if h > self.ch * 0.85:
@@ -1284,7 +1364,10 @@ class MainWindow(QMainWindow):
             if not img.isNull():
                 self.set_background_image(img)
         if o.get("chara"):
-            self.add_image(o["chara"])
+            if is_psd(o["chara"]):
+                self.place_psd_quietly(o["chara"])
+            else:
+                self.add_image(o["chara"])
         title = (o.get("title") or "").strip()
         if title:
             it = TextItem(title)
@@ -1409,6 +1492,8 @@ class MainWindow(QMainWindow):
             "   縦書き・グラデーションもOK。{ } で囲んだ文字は強調色になります\n"
             "3. 「キャラ切り出し」で、ずんだもん等が並んだ画像から1体ずつ切り出す\n"
             "   うまく切れない所は「手直し」のブラシで消す・戻す\n"
+            "   PSDの立ち絵（目や口がレイヤーに分かれたもの）は「PSD立ち絵」から。\n"
+            "   目や口を選んで置き、あとで「表情を変える」で選び直せます\n"
             "4. キャラを選んで「縁取り」と「影をつける」で目立たせる\n"
             "5. 「効果パーツ」で集中線や！マークを足す\n"
             "6. 「スマホで確認」で小さくても読めるか見る\n"
@@ -1467,6 +1552,8 @@ def main():
             w.load_file(a)
         elif a.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
             w.add_image(a)
+        elif is_psd(a):
+            QTimer.singleShot(300, lambda a=a: w.open_psd(a))
     if opts:
         w.apply_handoff(opts)
     w.show()
